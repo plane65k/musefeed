@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#f2f5e9">
 <title>Have a good day</title>
 <!--
-  NOTCH DAY v4 — Now-Brief-style dashboard + real Muse morning/evening
+  NOTCH DAY v5 — Now-Brief-style dashboard + real Muse morning/evening
   feeds. NO Supabase. Dark mode + Galaxy AI sparkle logo included.
 
   SECURE FEED WITHOUT SUPABASE (free Cloudflare Worker):
@@ -30,6 +30,11 @@
   4. Page Connect: Worker URL + read key.
   5. Give Muse the Worker URL, then the publish key via Muse's
      secure card only. Host this file anywhere HTTPS.
+  PHONE SIGN-IN (one time): on a signed-in device, Settings ->
+  "Sign in my phone" shows a QR code. Scan it with the phone camera;
+  the phone saves the connection once and strips the key from the
+  address bar immediately. The QR contains your read key, so only
+  show it privately and never screenshot/share it.
 -->
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
@@ -183,6 +188,9 @@
   body.dark .closeX { background: rgba(255,255,255,.10); color: var(--ink); }
   body.dark .keyOut { background: #1d201b; border-color: #33382e; }
   body.dark .sampleTag { color: #7d8174; }
+  #qrBox { display: none; text-align: center; margin-top: 16px; }
+  #qrBox canvas, #qrBox img { background: #fff; padding: 14px; border-radius: 20px; max-width: 260px; width: 100%; height: auto; }
+  #qrBox .qrNote { font-size: 14px; color: var(--muted); margin-top: 10px; line-height: 1.5; }
   @media (min-width: 700px) { h1 { font-size: 52px; } main { padding-top: 64px; } }
 </style>
 </head>
@@ -282,6 +290,11 @@
       <button class="blue" id="saveSettings">Save</button>
       <button class="ghost" id="openSetup">Setup &amp; security</button>
     </div>
+    <div class="btnRow"><button class="blue" id="qrBtn">Sign in my phone (QR code)</button></div>
+    <div id="qrBox"><div id="qrCanvas"></div>
+      <div class="qrNote">Scan with your phone camera. It signs in once and remembers it.<br>
+      This code contains your read key — show it privately, never screenshot or share it. It hides itself in 60 seconds.</div>
+    </div>
     <div class="btnRow"><button class="ghost" id="signOutBtn">Disconnect feed on this device</button></div>
   </div>
 </section>
@@ -303,6 +316,7 @@
   </div>
 </section>
 
+<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js"></script>
 <script>
 "use strict";
 /* ================= CONFIG — edit these, nothing personal here ================= */
@@ -544,7 +558,7 @@ function renderPersonal(data, isSample, updatedAt) {
       "</div></div>"
     : "";
   const tag = isSample ? '<div class="sampleTag">Sample data — sign in for yours</div>' : "";
-  $("mailList").innerHTML = tag + rowsHtml(data.mail, "No mail summary yet. Your Muse writes it here after sign-in.");
+  $("mailList").innerHTML = tag + rowsHtml(data.mail, "No mail summary yet. Your Muse writes it here in the next feed.");
   $("canvasList").innerHTML = rowsHtml(data.canvas, "Nothing due soon, or no Canvas snapshot yet.");
   $("reminderList").innerHTML = rowsHtml((data.reminders || []).concat(localReminders()), "No reminders.");
 }
@@ -613,6 +627,7 @@ function newKey(prefix) {
   return prefix + body;
 }
 $("genKeysBtn").addEventListener("click", async () => {
+  if (feedKey() && !confirm("This device is already connected. Generating a new pair breaks the current connection until you update both Worker secrets. Continue?")) return;
   if (!window.isSecureContext || !window.crypto || !crypto.subtle) {
     $("genOut").innerHTML = "<p>Key generation needs HTTPS — browsers block it on file previews and plain http. Host this page first (glasspane / pages.dev), open the https link in Safari, then generate your keys there. Nothing was generated.</p>";
     return;
@@ -704,9 +719,58 @@ document.querySelectorAll("#themeSeg button").forEach(b => b.addEventListener("c
 }));
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
 
+/* ================= one-time phone sign-in (QR) ================= */
+function connectFromFragment() {
+  const m = location.hash.match(/#connect=([A-Za-z0-9_-]+)/);
+  if (!m) return false;
+  try {
+    const payload = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, "+").replace(/_/g, "/")))));
+    if (!/^https:\/\//.test(payload.e || "") || !payload.k) return false;
+    store.set("feedEndpoint", payload.e.replace(/\/+$/, ""));
+    store.set("feedKey", payload.k);
+    history.replaceState(null, "", location.pathname + location.search);
+    return true;
+  } catch (e) { return false; }
+}
+let qrTimer = null;
+$("qrBtn").addEventListener("click", () => {
+  const box = $("qrBox");
+  if (box.style.display === "block") { box.style.display = "none"; clearTimeout(qrTimer); return; }
+  if (!feedEndpoint() || !feedKey()) {
+    box.style.display = "block";
+    $("qrCanvas").innerHTML = "";
+    box.querySelector(".qrNote").textContent = "Connect this device first (banner on the main page), then come back here to sign in your phone.";
+    return;
+  }
+  const payload = btoa(unescape(encodeURIComponent(JSON.stringify({ e: feedEndpoint(), k: feedKey() }))))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const link = location.origin + location.pathname + "#connect=" + payload;
+  box.style.display = "block";
+  const holder = $("qrCanvas"); holder.innerHTML = "";
+  if (window.QRCode && QRCode.toCanvas) {
+    const canvas = document.createElement("canvas");
+    QRCode.toCanvas(canvas, link, { width: 232, margin: 0, errorCorrectionLevel: "M" }, err => {
+      if (err) holder.innerHTML = '<div class="keyOut">QR failed to draw. Use Copy sign-in link instead.</div>';
+    });
+    holder.appendChild(canvas);
+  } else {
+    holder.innerHTML = '<div class="keyOut">QR library did not load. Use Copy sign-in link instead.</div>';
+  }
+  const note = box.querySelector(".qrNote");
+  note.innerHTML = "Scan with your phone camera. It signs in once and remembers it.<br>" +
+    "This code contains your read key — show it privately, never screenshot or share it. It hides itself in 60 seconds." +
+    '<div class="btnRow"><button class="ghost" id="copyLinkBtn">Copy sign-in link instead</button></div>';
+  $("copyLinkBtn").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(link); $("copyLinkBtn").textContent = "Copied — open it on your phone only"; }
+    catch (e) { $("copyLinkBtn").textContent = "Copy failed — use the QR code"; }
+  });
+  clearTimeout(qrTimer);
+  qrTimer = setTimeout(() => { box.style.display = "none"; holder.innerHTML = ""; }, 60000);
+});
+
 /* ================= boot ================= */
 window.addEventListener("resize", buildTrace);
-applyTheme(); buildTrace(); greeting(""); loading(true);
+connectFromFragment(); applyTheme(); buildTrace(); greeting(""); loading(true);
 Promise.allSettled([loadWeather(), loadNews(), loadPersonal()])
   .then(results => {
     loading(false);
