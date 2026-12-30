@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#f2f5e9">
+<title>Have a good day</title>
+<!--
+  NOTCH DAY v4 — Now-Brief-style dashboard + real Muse morning/evening
+  feeds. NO Supabase. Dark mode + Galaxy AI sparkle logo included.
+
+  SECURE FEED WITHOUT SUPABASE (free Cloudflare Worker):
+  - One tiny Cloudflare Worker (free tier, paste-in code in
+    notch-feed-backend.txt) stores the feed in Workers KV and checks
+    API keys server-side against SHA-256 hashes kept as Worker secrets.
+  - Muse publishes with a publish key only Muse holds (secure storage).
+  - This page reads with a separate read-only key stored only on your
+    device. Sharing the link shares nothing: no key, no feed.
+  - Read key cannot publish. Revoke by changing the Worker secret.
+  - Never paste personal data or the publish key into this file.
+
+  SETUP (one time, ~4 minutes, steps in the in-page Setup panel):
+  1. Cloudflare dashboard -> Workers & Pages -> Create Worker ->
+     paste the backend code -> deploy.
+  2. Bind a KV namespace named FEED_KV to the Worker.
+  3. Page Setup -> Generate keys -> add the two hashes as Worker
+     secrets READ_KEY_HASH and PUBLISH_KEY_HASH.
+  4. Page Connect: Worker URL + read key.
+  5. Give Muse the Worker URL, then the publish key via Muse's
+     secure card only. Host this file anywhere HTTPS.
+-->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  :root {
+    --ink: #1d201b; --muted: #5c6157; --card: #ffffff;
+    --blue1: #22a3e6; --blue2: #0e7fd4; --accent: #0e7fd4;
+    --radius: 26px;
+  }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-weight: 400; color: var(--ink);
+    background: linear-gradient(180deg, #f6f8ee 0%, #f1f4e4 42%, #e9f0e2 100%);
+    min-height: 100dvh;
+  }
+  /* ---------- notch / hole-punch trace ---------- */
+  #traceWrap { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 60; pointer-events: none; }
+  #traceWrap svg { display: block; overflow: visible; }
+  .traceGlow { fill: none; stroke: var(--accent); stroke-linecap: round; opacity: .28; }
+  .traceLine { fill: none; stroke: var(--accent); stroke-linecap: round; }
+  /* ---------- layout ---------- */
+  main {
+    max-width: 560px; margin: 0 auto;
+    padding: calc(env(safe-area-inset-top, 0px) + 34px) 22px calc(env(safe-area-inset-bottom, 0px) + 48px);
+  }
+  h1 { font-size: 44px; font-weight: 500; letter-spacing: -.5px; line-height: 1.12; }
+  .sub { font-size: 23px; color: #33372f; margin-top: 14px; line-height: 1.3; }
+  .weatherLine { font-size: 20px; color: #33372f; margin-top: 34px; line-height: 1.45; }
+  .sectionTitle { font-size: 22px; line-height: 1.4; margin: 40px 2px 16px; color: #262a23; }
+  .fadeUp { animation: fadeUp .7s ease both; }
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  /* ---------- weather card (the blue one) ---------- */
+  .weatherCard {
+    margin-top: 22px; border-radius: var(--radius); color: #fff; padding: 22px 18px 24px;
+    background: linear-gradient(180deg, var(--blue1), var(--blue2));
+    box-shadow: 0 14px 34px rgba(14,127,212,.28);
+  }
+  .hours { display: grid; grid-template-columns: repeat(6, 1fr); text-align: center; gap: 2px; }
+  .hours .t { font-size: 13px; opacity: .92; white-space: nowrap; }
+  .hours .ic { height: 34px; display: flex; align-items: center; justify-content: center; margin: 8px 0 6px; }
+  .hours .ic svg { width: 30px; height: 30px; }
+  .hours .v { font-size: 19px; font-weight: 500; white-space: nowrap; }
+  .hours .v.small { font-size: 15px; padding-top: 3px; }
+  .weatherCard hr { border: 0; border-top: 1px solid rgba(255,255,255,.35); margin: 20px 2px 16px; }
+  .wNote { padding: 0 4px; }
+  .wNote + .wNote { margin-top: 18px; }
+  .wNote .a { font-size: 16px; opacity: .88; }
+  .wNote .b { font-size: 18px; font-weight: 500; margin-top: 3px; }
+  /* ---------- white cards ---------- */
+  .card {
+    background: var(--card); border-radius: var(--radius); padding: 18px;
+    box-shadow: 0 8px 26px rgba(50,60,40,.08); margin-bottom: 14px;
+  }
+  .newsCard { display: flex; gap: 16px; align-items: center; cursor: pointer; }
+  .thumb {
+    flex: 0 0 92px; height: 92px; border-radius: 16px; color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 34px; font-weight: 500; background: #7a8b6f;
+  }
+  .newsCard .h { font-size: 19px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .newsCard .src { font-size: 15px; color: var(--muted); margin-top: 8px; }
+  .row { display: flex; gap: 14px; padding: 13px 2px; align-items: flex-start; }
+  .row + .row { border-top: 1px solid #eef0e8; }
+  .dot { flex: 0 0 10px; width: 10px; height: 10px; border-radius: 50%; margin-top: 7px; background: #c9cec0; }
+  .dot.hot { background: #e0563a; } .dot.warn { background: #e8a33d; } .dot.ok { background: #4d9e57; }
+  .row .main { flex: 1; min-width: 0; }
+  .row .title { font-size: 17px; line-height: 1.35; }
+  .row .meta { font-size: 14.5px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+  .row .when { font-size: 14px; color: var(--muted); white-space: nowrap; padding-top: 2px; }
+  .empty { color: var(--muted); font-size: 16px; padding: 6px 2px; line-height: 1.5; }
+  .sampleTag { font-size: 12.5px; color: #8a8f80; letter-spacing: .4px; text-transform: uppercase; margin: 0 2px 10px; }
+  /* ---------- banner / buttons ---------- */
+  .banner {
+    margin-top: 26px; background: rgba(255,255,255,.72); border: 1px solid #e3e7d6;
+    border-radius: 20px; padding: 16px 18px; font-size: 15.5px; line-height: 1.5; color: #3c4136;
+  }
+  .btnRow { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+  button {
+    font: inherit; font-weight: 500; font-size: 16px; border: 0; cursor: pointer;
+    border-radius: 999px; padding: 12px 20px; background: var(--ink); color: #fff;
+    transition: opacity .25s ease, transform .25s ease;
+  }
+  button:active { transform: scale(.97); }
+  button.ghost { background: rgba(29,32,27,.07); color: var(--ink); }
+  button.blue { background: var(--accent); }
+  button:disabled { opacity: .45; }
+  /* ---------- sheets: login / settings / setup ---------- */
+  .sheet {
+    position: fixed; inset: 0; z-index: 80; display: none;
+    background: rgba(240,243,230,.96); overflow-y: auto;
+    padding: calc(env(safe-area-inset-top, 0px) + 44px) 24px calc(env(safe-area-inset-bottom, 0px) + 40px);
+  }
+  .sheet.open { display: block; animation: fadeUp .45s ease both; }
+  .sheetInner { max-width: 480px; margin: 0 auto; }
+  .sheet h2 { font-size: 32px; font-weight: 500; letter-spacing: -.4px; }
+  .sheet p { font-size: 16.5px; line-height: 1.55; color: #3c4136; margin-top: 14px; }
+  .sheet label { display: block; font-size: 14px; color: var(--muted); margin: 20px 2px 7px; }
+  .sheet input[type="email"], .sheet input[type="password"], .sheet input[type="date"], .sheet input[type="text"] {
+    width: 100%; font: inherit; font-size: 17px; padding: 15px 17px; border-radius: 16px;
+    border: 1px solid #dde2cf; background: #fff; color: var(--ink); outline: none;
+  }
+  .sheet input:focus { border-color: var(--accent); }
+  .sheet .btnRow button { flex: 1; padding: 15px 10px; }
+  .err { color: #b23a24; font-size: 15px; margin-top: 14px; min-height: 20px; line-height: 1.45; }
+  .seg { display: flex; background: rgba(29,32,27,.07); border-radius: 999px; padding: 4px; margin-top: 8px; }
+  .seg button { flex: 1; background: none; color: var(--ink); padding: 10px 4px; font-size: 15px; }
+  .seg button.on { background: #fff; box-shadow: 0 2px 10px rgba(50,60,40,.12); }
+  .sliderRow { display: flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 15px; }
+  .sliderRow span:first-child { flex: 0 0 118px; color: #3c4136; }
+  .sliderRow input { flex: 1; accent-color: var(--accent); }
+  .sliderRow output { flex: 0 0 52px; text-align: right; color: var(--muted); }
+  pre {
+    background: #22261f; color: #e6ecd9; border-radius: 16px; padding: 16px;
+    font-size: 12.5px; line-height: 1.55; overflow-x: auto; margin-top: 14px; white-space: pre;
+  }
+  .closeX { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 16px); right: 18px; background: rgba(29,32,27,.07); color: var(--ink); width: 42px; height: 42px; padding: 0; font-size: 19px; }
+  #gearBtn { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 14px); right: 16px; z-index: 55;
+    background: rgba(255,255,255,.65); color: #3a3f35; width: 42px; height: 42px; padding: 0; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 16px rgba(50,60,40,.10); }
+  #gearBtn svg { width: 21px; height: 21px; }
+  .feedTabs { display: flex; background: rgba(29,32,27,.07); border-radius: 999px; padding: 4px; margin: 34px 0 14px; }
+  .feedTabs button { flex: 1; background: none; color: var(--ink); padding: 11px 4px; font-size: 16px; }
+  .feedTabs button.on { background: #fff; box-shadow: 0 2px 10px rgba(50,60,40,.12); }
+  .summaryCard { font-size: 18px; line-height: 1.55; }
+  .summaryCard .stamp { font-size: 13.5px; color: var(--muted); margin-top: 12px; }
+  .keyOut { word-break: break-all; background: #fff; border: 1px solid #dde2cf; border-radius: 14px; padding: 13px 15px; font-size: 14px; margin-top: 10px; line-height: 1.5; }
+  .galaxyRow { display: flex; align-items: center; gap: 9px; margin-bottom: 18px; }
+  .galaxyRow svg { width: 30px; height: 30px; }
+  .galaxyRow .word { font-size: 17px; font-weight: 500; letter-spacing: .2px; color: #3c4136; }
+  body.dark {
+    --ink: #eceee6; --muted: #a7ab9e; --card: #1d201b;
+    background: linear-gradient(180deg, #101210 0%, #141713 45%, #10140f 100%);
+    color: var(--ink);
+  }
+  body.dark .sub, body.dark .weatherLine, body.dark .sectionTitle { color: #d8dbcf; }
+  body.dark .card { box-shadow: 0 8px 26px rgba(0,0,0,.35); }
+  body.dark .row + .row { border-top-color: #2b2f27; }
+  body.dark .banner { background: rgba(29,32,27,.85); border-color: #33382e; color: #d8dbcf; }
+  body.dark .feedTabs, body.dark .seg { background: rgba(255,255,255,.09); }
+  body.dark .feedTabs button, body.dark .seg button { color: var(--ink); }
+  body.dark .feedTabs button.on, body.dark .seg button.on { background: #2e332b; box-shadow: none; }
+  body.dark #gearBtn { background: rgba(29,32,27,.85); color: #d8dbcf; }
+  body.dark .galaxyRow .word { color: #d8dbcf; }
+  body.dark .sheet { background: rgba(16,18,16,.97); }
+  body.dark .sheet p, body.dark .sliderRow span:first-child { color: #c9ccc0; }
+  body.dark .sheet input[type="email"], body.dark .sheet input[type="password"],
+  body.dark .sheet input[type="date"], body.dark .sheet input[type="text"] {
+    background: #1d201b; border-color: #33382e; color: var(--ink); color-scheme: dark;
+  }
+  body.dark button.ghost { background: rgba(255,255,255,.10); color: var(--ink); }
+  body.dark .closeX { background: rgba(255,255,255,.10); color: var(--ink); }
+  body.dark .keyOut { background: #1d201b; border-color: #33382e; }
+  body.dark .sampleTag { color: #7d8174; }
+  @media (min-width: 700px) { h1 { font-size: 52px; } main { padding-top: 64px; } }
+</style>
+</head>
+<body>
+
+<div id="traceWrap" aria-hidden="true"></div>
+
+<main id="app">
+  <div class="galaxyRow fadeUp" aria-label="Galaxy AI">
+    <svg viewBox="0 0 48 48" aria-hidden="true">
+      <defs><linearGradient id="galaxyGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#4da3ff"/><stop offset=".55" stop-color="#8b6cff"/><stop offset="1" stop-color="#ff7ad9"/>
+      </linearGradient></defs>
+      <path fill="url(#galaxyGrad)" d="M20 4c1.2 8.5 3.4 12.6 6 15.2C28.6 21.8 32.7 24 41 25.2c-8.3 1.2-12.4 3.4-15 6-2.6 2.6-4.8 6.7-6 15.2-1.2-8.5-3.4-12.6-6-15.2-2.6-2.6-6.7-4.8-15-6 8.3-1.2 12.4-3.4 15-6C16.6 16.6 18.8 12.5 20 4z" transform="translate(-4 -4) scale(.92)"/>
+      <path fill="url(#galaxyGrad)" opacity=".85" d="M38 2c.6 4.2 1.7 6.3 3 7.6 1.3 1.3 3.4 2.4 7.6 3-4.2.6-6.3 1.7-7.6 3-1.3 1.3-2.4 3.4-3 7.6-.6-4.2-1.7-6.3-3-7.6-1.3-1.3-3.4-2.4-7.6-3 4.2-.6 6.3-1.7 7.6-3C36.3 8.3 37.4 6.2 38 2z" transform="translate(-6 0) scale(.8)"/>
+      <path fill="url(#galaxyGrad)" opacity=".7" d="M10 30c.5 3.4 1.4 5.1 2.4 6.1 1 1 2.7 1.9 6.1 2.4-3.4.5-5.1 1.4-6.1 2.4-1 1-1.9 2.7-2.4 6.1-.5-3.4-1.4-5.1-2.4-6.1-1-1-2.7-1.9-6.1-2.4 3.4-.5 5.1-1.4 6.1-2.4 1-1 1.9-2.7 2.4-6.1z" transform="translate(2 2) scale(.85)"/>
+    </svg>
+    <span class="word">Galaxy AI</span>
+  </div>
+  <h1 id="greeting" class="fadeUp">Have a good day</h1>
+  <div class="sub fadeUp" id="greetingSub">Enjoy the rest of your day.</div>
+  <div class="weatherLine fadeUp" id="weatherLine">Checking the sky near you…</div>
+
+  <section class="weatherCard fadeUp" id="weatherCard" aria-label="Weather">
+    <div class="hours" id="hours"></div>
+    <hr>
+    <div class="wNote"><div class="a" id="rainA">Rain</div><div class="b" id="rainB">—</div></div>
+    <div class="wNote"><div class="a">Don’t miss the sunset</div><div class="b" id="sunsetB">—</div></div>
+  </section>
+
+  <div class="feedTabs" id="feedTabs" role="tablist" aria-label="Muse feed">
+    <button data-kind="morning" role="tab">Morning feed</button>
+    <button data-kind="evening" role="tab">Evening feed</button>
+  </div>
+  <div id="summaryCard"></div>
+  <div id="lockBanner"></div>
+
+  <div class="sectionTitle">Here’s some news you may be<br>interested in.</div>
+  <div id="newsList"><div class="card empty">Loading news for your interests…</div></div>
+
+  <div class="sectionTitle">Your mail</div>
+  <div id="mailList"></div>
+
+  <div class="sectionTitle">Canvas</div>
+  <div id="canvasList"></div>
+
+  <div class="sectionTitle">Reminders</div>
+  <div id="reminderList"></div>
+</main>
+
+<button id="gearBtn" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></button>
+
+<!-- API KEY -->
+<section class="sheet" id="loginSheet">
+  <div class="sheetInner">
+    <h2>Connect your Muse feed</h2>
+    <p>Paste your Cloudflare Worker URL and your <strong style="font-weight:500">read-only API key</strong> once. They stay on this device only — they are never written into the hosted page, so the public link stays safe. Muse publishes with a different key that this page never sees.</p>
+    <label for="endpoint">Feed Worker URL</label>
+    <input type="text" id="endpoint" placeholder="https://notch-feed.yourname.workers.dev" autocomplete="off">
+    <label for="apiKey">Read API key</label>
+    <input type="password" id="apiKey" placeholder="nd_read_…" autocomplete="off">
+    <div class="err" id="loginErr"></div>
+    <div class="btnRow">
+      <button class="blue" id="saveKeyBtn">Save &amp; load my feed</button>
+    </div>
+    <div class="btnRow">
+      <button class="ghost" id="openSetup2">First time? Setup &amp; generate keys</button>
+      <button class="ghost" id="previewBtn">Preview samples</button>
+    </div>
+    <div class="btnRow"><button class="ghost" id="forgetKeyBtn">Forget key on this device</button></div>
+  </div>
+</section>
+
+<!-- SETTINGS -->
+<section class="sheet" id="settingsSheet">
+  <button class="closeX" data-close="settingsSheet" aria-label="Close">✕</button>
+  <div class="sheetInner">
+    <h2>Settings</h2>
+    <p>Saved on this device only. The trace follows your notch or your camera hole-punch while things load.</p>
+    <label>Appearance</label>
+    <div class="seg" id="themeSeg">
+      <button data-theme="auto">Auto</button><button data-theme="light">Light</button><button data-theme="dark">Dark</button>
+    </div>
+    <label>Device cutout</label>
+    <div class="seg" id="modeSeg">
+      <button data-mode="auto">Auto</button><button data-mode="notch">Notch</button>
+      <button data-mode="punch">Hole-punch</button><button data-mode="none">None</button>
+    </div>
+    <div id="notchSliders"></div>
+    <label for="canvasExpiry">Canvas token expires (renewal reminder)</label>
+    <input type="date" id="canvasExpiry">
+    <label for="projectCheck">Next project check reminder</label>
+    <input type="date" id="projectCheck">
+    <label for="interests">News interests (comma separated)</label>
+    <input type="text" id="interests">
+    <div class="btnRow">
+      <button class="blue" id="saveSettings">Save</button>
+      <button class="ghost" id="openSetup">Setup &amp; security</button>
+    </div>
+    <div class="btnRow"><button class="ghost" id="signOutBtn">Disconnect feed on this device</button></div>
+  </div>
+</section>
+
+<!-- SETUP -->
+<section class="sheet" id="setupSheet">
+  <button class="closeX" data-close="setupSheet" aria-label="Close">✕</button>
+  <div class="sheetInner">
+    <h2>Setup — no Supabase</h2>
+    <p>One free <strong style="font-weight:500">Cloudflare Worker</strong> is the whole backend: it stores the feed in KV and checks API keys against hashes kept as Worker secrets. Muse publishes with a publish key only Muse has; this page reads with your read-only key, stored on your device. The link itself contains nothing worth stealing.</p>
+    <p>1. Cloudflare dashboard → Workers &amp; Pages → Create → Worker → name it <em>notch-feed</em> → paste the code from notch-feed-backend.txt → Deploy.</p>
+    <p>2. Worker → Settings → Bindings → Add → KV namespace: create one and bind it with the variable name <strong style="font-weight:500">FEED_KV</strong>.</p>
+    <p>3. Generate your two keys here — created on this device, shown once:</p>
+    <div class="btnRow"><button class="blue" id="genKeysBtn">Generate my keys</button></div>
+    <div id="genOut"></div>
+    <p>4. Worker → Settings → Variables and Secrets → add the two hashes it shows you as secrets <strong style="font-weight:500">READ_KEY_HASH</strong> and <strong style="font-weight:500">PUBLISH_KEY_HASH</strong>, then deploy again if it asks.</p>
+    <p>5. Connect this page with the Worker URL + read key. Give Muse the Worker URL in chat, and the publish key only through the secure card Muse sends.</p>
+    <div class="btnRow"><button class="blue" data-close="setupSheet">Done</button></div>
+  </div>
+</section>
+
+<script>
+"use strict";
+/* ================= CONFIG — edit these, nothing personal here ================= */
+const CONFIG = {
+  feedEndpoint: "",       // optional default Worker URL: "https://notch-feed.you.workers.dev"
+                          // (the URL is not secret; your read key is, and it never goes here)
+  interests: ["Android", "Apple", "web dev", "open source"],
+  fallbackPlace: { name: "Cupertino", lat: 37.323, lon: -122.032 }
+};
+/* Tested iPhone 13 notch defaults */
+const NOTCH_DEFAULTS = { width: 167, depth: 33, curve: 29.5, gap: 3, weight: 5.25, glow: 4, punch: 30, punchY: 16 };
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("notchday." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("notchday." + k, JSON.stringify(v)); } catch (e) {} }
+};
+let settings = Object.assign({}, NOTCH_DEFAULTS, store.get("settings", {}));
+let mode = store.get("mode", "auto");
+let previewing = false;
+
+/* ================= notch / hole-punch trace ================= */
+let traceLen = 0, traceProgress = 0, traceTarget = 0, traceTimer = null;
+function safeTop() {
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:fixed;top:0;height:env(safe-area-inset-top,0px);visibility:hidden";
+  document.body.appendChild(probe);
+  const h = probe.getBoundingClientRect().height; probe.remove(); return h;
+}
+function effectiveMode() {
+  if (mode !== "auto") return mode;
+  const inset = safeTop(), w = window.innerWidth;
+  if (w > 700) return "none";
+  if (inset >= 44) return "notch";       // iPhone notch / island class inset
+  if (inset > 0) return "punch";         // Android hole-punch status bar
+  return "punch";                        // browser tab preview: show the ring like the screenshot
+}
+function buildTrace() {
+  const wrap = $("traceWrap"), m = effectiveMode();
+  if (m === "none") { wrap.innerHTML = ""; traceLen = 0; return; }
+  const s = settings, g = s.gap;
+  let d, w, h;
+  if (m === "notch") {
+    w = s.width + g * 2 + s.weight * 2; h = s.depth + g + s.weight;
+    const x0 = s.weight, x1 = w - s.weight, yb = s.depth + g, r = Math.min(s.curve, (x1 - x0) / 2, yb);
+    d = "M " + x0 + " -2 L " + x0 + " " + (yb - r) + " Q " + x0 + " " + yb + " " + (x0 + r) + " " + yb +
+        " L " + (x1 - r) + " " + yb + " Q " + x1 + " " + yb + " " + x1 + " " + (yb - r) + " L " + x1 + " -2";
+  } else {
+    const r = s.punch / 2 + g;
+    w = (r + s.weight) * 2; h = s.punchY + r + s.weight;
+    const cx = w / 2, cy = s.punchY;
+    d = "M " + cx + " " + (cy - r) + " A " + r + " " + r + " 0 1 1 " + (cx - 0.01) + " " + (cy - r);
+  }
+  wrap.innerHTML =
+    '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '">' +
+    '<path class="traceGlow" d="' + d + '" stroke-width="' + (s.weight + s.glow * 2) + '"/>' +
+    '<path class="traceLine" d="' + d + '" stroke-width="' + s.weight + '"/></svg>';
+  const line = wrap.querySelector(".traceLine"), glow = wrap.querySelector(".traceGlow");
+  traceLen = line.getTotalLength();
+  [line, glow].forEach(p => { p.style.strokeDasharray = traceLen; });
+  paintTrace();
+}
+function paintTrace() {
+  const wrap = $("traceWrap");
+  wrap.querySelectorAll("path").forEach(p => {
+    p.style.strokeDashoffset = traceLen * (1 - traceProgress);
+    p.style.opacity = traceProgress <= 0 || traceProgress >= 1 ? (traceProgress >= 1 ? 0 : "") : "";
+  });
+  if (traceProgress >= 1) setTimeout(() => { if (traceTarget >= 1) { traceProgress = 0; traceTarget = 0; paintTrace(); } }, 650);
+}
+function traceTo(target) {
+  traceTarget = target;
+  if (traceTimer) return;
+  traceTimer = setInterval(() => {
+    traceProgress += (traceTarget - traceProgress) * 0.09;
+    if (Math.abs(traceTarget - traceProgress) < 0.004) {
+      traceProgress = traceTarget; clearInterval(traceTimer); traceTimer = null;
+    }
+    paintTrace();
+  }, 30);
+}
+function loading(on) { traceTo(on ? 0.88 : 1); }
+
+/* ================= greeting ================= */
+function greeting(name) {
+  const h = new Date().getHours();
+  const part = h < 5 ? "night" : h < 12 ? "morning" : h < 17 ? "day" : h < 21 ? "evening" : "night";
+  $("greeting").textContent = "Have a good " + part + (name ? ", " + name : "");
+  $("greetingSub").textContent =
+    part === "morning" ? "Here’s your day at a glance." :
+    part === "day" ? "Enjoy the rest of your day." :
+    part === "evening" ? "Here’s how your day wrapped up." : "Rest well — here’s tomorrow, early.";
+}
+
+/* ================= weather (live, keyless, per-viewer) ================= */
+const ICONS = {
+  sun: '<svg viewBox="0 0 24 24" fill="#ffd34d"><circle cx="12" cy="12" r="5"/><g stroke="#ffd34d" stroke-width="2" stroke-linecap="round"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></g></svg>',
+  partly: '<svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="4.5" fill="#ffd34d"/><path d="M7 20h10.5a3.8 3.8 0 0 0 .6-7.5A5.5 5.5 0 0 0 7.4 14 3.4 3.4 0 0 0 7 20z" fill="#fff"/></svg>',
+  cloud: '<svg viewBox="0 0 24 24"><path d="M6.5 19h11a4.2 4.2 0 0 0 .7-8.3A6 6 0 0 0 6.6 12 3.8 3.8 0 0 0 6.5 19z" fill="#fff"/></svg>',
+  rain: '<svg viewBox="0 0 24 24"><path d="M6.5 15h11a4.2 4.2 0 0 0 .7-8.3A6 6 0 0 0 6.6 8 3.8 3.8 0 0 0 6.5 15z" fill="#fff"/><g stroke="#bfe6ff" stroke-width="2" stroke-linecap="round"><path d="M8 18l-1 3M13 18l-1 3M18 18l-1 3"/></g></svg>',
+  moon: '<svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z" fill="#fff"/></svg>',
+  sunset: '<svg viewBox="0 0 24 24"><path d="M5 17a7 7 0 0 1 14 0z" fill="#ff9d7a"/><g stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M3 20h18M12 4v3M5.5 6.5l2 2M18.5 6.5l-2 2"/></g></svg>'
+};
+function iconFor(code, isDay) {
+  if (code >= 51) return ICONS.rain;
+  if (code >= 3) return ICONS.cloud;
+  if (code >= 1) return isDay ? ICONS.partly : ICONS.moon;
+  return isDay ? ICONS.sun : ICONS.moon;
+}
+function describe(code) {
+  if (code === 0) return "Clear";
+  if (code <= 2) return "Partly cloudy";
+  if (code === 3) return "Overcast";
+  if (code <= 48) return "Foggy";
+  if (code <= 57) return "Drizzle";
+  if (code <= 67) return "Rain";
+  if (code <= 77) return "Snow";
+  if (code <= 82) return "Showers";
+  return "Storms possible";
+}
+function fmtTime(d) {
+  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?[AP]M/i, m => " " + m.trim());
+}
+async function loadWeather() {
+  let lat = CONFIG.fallbackPlace.lat, lon = CONFIG.fallbackPlace.lon, place = CONFIG.fallbackPlace.name;
+  try {
+    const pos = await new Promise((res, rej) =>
+      navigator.geolocation ? navigator.geolocation.getCurrentPosition(res, rej, { timeout: 3500 }) : rej(new Error("no geo")));
+    lat = pos.coords.latitude; lon = pos.coords.longitude; place = "near you";
+  } catch (e) { /* fall back to configured place */ }
+  const url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon +
+    "&hourly=temperature_2m,weather_code,is_day,precipitation_probability" +
+    "&daily=temperature_2m_min,sunset,precipitation_probability_max&temperature_unit=fahrenheit&timezone=auto&forecast_days=2";
+  const r = await fetch(url); if (!r.ok) throw new Error("weather " + r.status);
+  const w = await r.json();
+  const now = new Date();
+  const times = w.hourly.time.map(t => new Date(t));
+  let start = times.findIndex(t => t > now); if (start < 1) start = 1;
+  const sunset = new Date(w.daily.sunset[0]);
+  const low = Math.round(w.daily.temperature_2m_min[0]);
+  const lowWord = low < 30 ? "the " + Math.floor(low / 10) * 10 + "s" : "the " + (low % 10 >= 4 && low % 10 <= 6 ? "mid " : low % 10 > 6 ? "upper " : "low ") + Math.floor(low / 10) * 10 + "s";
+  const curCode = w.hourly.weather_code[start - 1];
+  $("weatherLine").textContent = describe(curCode) + " " + place + ". Lows overnight in " + lowWord + ".";
+  /* build 6 slots, inserting sunset in time order like the screenshot */
+  const slots = [];
+  for (let i = start; i < start + 6 && i < times.length; i++) {
+    slots.push({ t: times[i], temp: Math.round(w.hourly.temperature_2m[i]), code: w.hourly.weather_code[i], day: w.hourly.is_day[i] === 1 });
+  }
+  if (sunset > now && sunset < slots[slots.length - 1].t) {
+    const at = slots.findIndex(s => s.t > sunset);
+    slots.splice(at, 0, { sunset: true, t: sunset });
+    slots.length = 6;
+  }
+  $("hours").innerHTML = slots.map(s => s.sunset
+    ? '<div><div class="t">' + fmtTime(s.t) + '</div><div class="ic">' + ICONS.sunset + '</div><div class="v small">Sunset</div></div>'
+    : '<div><div class="t">' + s.t.toLocaleTimeString([], { hour: "numeric" }) + '</div><div class="ic">' + iconFor(s.code, s.day) + '</div><div class="v">' + s.temp + '°</div></div>'
+  ).join("");
+  const rainTomorrow = w.daily.precipitation_probability_max[1];
+  const rainToday = Math.max.apply(null, w.hourly.precipitation_probability.slice(start, start + 8).filter(v => v !== null).concat([0]));
+  if (rainTomorrow >= 40) { $("rainA").textContent = "Rain Coming"; $("rainB").textContent = "Rain likely tomorrow (" + rainTomorrow + "%)"; }
+  else if (rainToday >= 40) { $("rainA").textContent = "Rain Coming"; $("rainB").textContent = "Rain likely later today (" + rainToday + "%)"; }
+  else { $("rainA").textContent = "Staying dry"; $("rainB").textContent = "No rain expected tomorrow (" + (rainTomorrow || 0) + "%)"; }
+  $("sunsetB").textContent = sunset > now ? "Sunset at " + fmtTime(sunset) : "Sunset was at " + fmtTime(sunset);
+}
+
+/* ================= news (live, keyless, by interest) ================= */
+const THUMB_COLORS = ["#7a8b6f", "#5b7d99", "#96705a", "#6f6391", "#4d8577", "#9a6a7d"];
+async function loadNews() {
+  const interests = (store.get("interests", CONFIG.interests) || CONFIG.interests).slice(0, 4);
+  const seen = {}, stories = [];
+  await Promise.all(interests.map(async q => {
+    try {
+      const r = await fetch("https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=6&query=" + encodeURIComponent(q));
+      if (!r.ok) return;
+      const j = await r.json();
+      (j.hits || []).forEach(h => {
+        if (h.title && h.url && !seen[h.objectID]) { seen[h.objectID] = 1; stories.push({ title: h.title, url: h.url, src: new URL(h.url).hostname.replace(/^www\./, ""), at: h.created_at_i }); }
+      });
+    } catch (e) {}
+  }));
+  stories.sort((a, b) => b.at - a.at);
+  const top = stories.slice(0, 5);
+  if (!top.length) { $("newsList").innerHTML = '<div class="card empty">News could not load right now — check your connection and refresh.</div>'; return; }
+  $("newsList").innerHTML = top.map((s, i) =>
+    '<article class="card newsCard" data-url="' + s.url.replace(/"/g, "&quot;") + '">' +
+    '<div class="thumb" style="background:' + THUMB_COLORS[i % THUMB_COLORS.length] + '">' + s.src.charAt(0).toUpperCase() + "</div>" +
+    '<div><div class="h">' + escapeHtml(s.title) + '</div><div class="src">' + escapeHtml(s.src) + "</div></div></article>"
+  ).join("");
+  document.querySelectorAll(".newsCard").forEach(c => c.addEventListener("click", () => window.open(c.dataset.url, "_blank", "noopener")));
+}
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+/* ================= personal sections ================= */
+const SAMPLE = {
+  name: "",
+  summary: "Sample Muse summary. Once connected, this is the real summary Muse writes for you each morning and evening from your mail, Canvas, calendar and reminders.",
+  mail: [
+    { title: "Sample: youth group update", meta: "No youth group this week · parent meeting coming up", when: "7:10 AM" },
+    { title: "Sample: 3 possible spam messages held for your OK", meta: "Nothing is deleted until you approve it", when: "7:10 AM", warn: true }
+  ],
+  canvas: [
+    { title: "Sample: assignment due soon", meta: "Course name · points possible", when: "Fri" },
+    { title: "Sample: new grade posted", meta: "Course name · score changed", when: "Today", ok: true }
+  ],
+  reminders: []
+};
+function rowsHtml(items, emptyText) {
+  if (!items || !items.length) return '<div class="card empty">' + emptyText + "</div>";
+  return '<div class="card">' + items.map(it =>
+    '<div class="row"><div class="dot' + (it.hot ? " hot" : it.warn ? " warn" : it.ok ? " ok" : "") + '"></div>' +
+    '<div class="main"><div class="title">' + escapeHtml(it.title || "") + '</div>' +
+    (it.meta ? '<div class="meta">' + escapeHtml(it.meta) + "</div>" : "") + "</div>" +
+    (it.when ? '<div class="when">' + escapeHtml(it.when) + "</div>" : "") + "</div>"
+  ).join("") + "</div>";
+}
+function localReminders() {
+  const out = [], today = new Date(); today.setHours(0, 0, 0, 0);
+  [["canvasExpiry", "Canvas token renewal", "Generate a fresh token before it expires so grade alerts keep working"],
+   ["projectCheck", "Project check", "Open the project so a free-tier project does not pause from inactivity"]]
+  .forEach(([key, title, meta]) => {
+    const v = store.get(key, "");
+    if (!v) { out.push({ title: title, meta: "Set the date in Settings (gear, top-right) and this counts down for you", when: "Set date", warn: true }); return; }
+    const d = new Date(v + "T12:00:00"), days = Math.round((d - today) / 86400000);
+    out.push({
+      title: title, meta: meta,
+      when: days < 0 ? Math.abs(days) + "d overdue" : days === 0 ? "Today" : "in " + days + "d",
+      hot: days <= 2, warn: days > 2 && days <= 7, ok: days > 7
+    });
+  });
+  return out;
+}
+function renderPersonal(data, isSample, updatedAt) {
+  greeting(data.name || "");
+  $("summaryCard").innerHTML = data.summary
+    ? '<div class="card summaryCard">' + escapeHtml(data.summary) +
+      '<div class="stamp">' + (isSample ? "Sample — connect your feed key for the real one" :
+        "Written by Muse · " + (feedKind === "morning" ? "Morning" : "Evening") + " feed" +
+        (updatedAt ? " · updated " + new Date(updatedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "")) +
+      "</div></div>"
+    : "";
+  const tag = isSample ? '<div class="sampleTag">Sample data — sign in for yours</div>' : "";
+  $("mailList").innerHTML = tag + rowsHtml(data.mail, "No mail summary yet. Your Muse writes it here after sign-in.");
+  $("canvasList").innerHTML = rowsHtml(data.canvas, "Nothing due soon, or no Canvas snapshot yet.");
+  $("reminderList").innerHTML = rowsHtml((data.reminders || []).concat(localReminders()), "No reminders.");
+}
+
+/* ================= Muse feed client (read-only API key) ================= */
+let feedKind = new Date().getHours() < 15 ? "morning" : "evening";
+function feedEndpoint() { return (store.get("feedEndpoint", "") || CONFIG.feedEndpoint || "").trim().replace(/\?.*$/, "").replace(/\/+$/, ""); }
+function feedKey() { return store.get("feedKey", "") || ""; }
+function banner(html) { $("lockBanner").innerHTML = html ? '<div class="banner">' + html + "</div>" : ""; }
+function syncTabs() {
+  document.querySelectorAll("#feedTabs button").forEach(b => b.classList.toggle("on", b.dataset.kind === feedKind));
+}
+document.querySelectorAll("#feedTabs button").forEach(b => b.addEventListener("click", () => {
+  feedKind = b.dataset.kind; syncTabs(); loading(true);
+  loadPersonal().then(() => loading(false));
+}));
+async function loadPersonal() {
+  syncTabs();
+  const endpoint = feedEndpoint(), key = feedKey();
+  if (!endpoint || !key) {
+    previewing = true; renderPersonal(SAMPLE, true);
+    banner("Weather and news are live. Your <strong style=\"font-weight:500\">real Muse " + feedKind + " feed</strong> (summary, mail, Canvas, reminders) unlocks with your read-only API key — it stays on this device, so this link is safe to share." +
+      '<div class="btnRow"><button class="blue" id="bannerConnect">Connect my Muse feed</button>' +
+      '<button class="ghost" id="bannerSetup">Setup &amp; generate keys</button></div>');
+    $("bannerConnect").addEventListener("click", () => { syncKeyUI(); openSheet("loginSheet"); });
+    $("bannerSetup").addEventListener("click", () => openSheet("setupSheet"));
+    return;
+  }
+  try {
+    const base = endpoint.replace(/\/+$/, "").replace(/\?.*$/, "");
+    const r = await fetch(base + "/?kind=" + feedKind, { headers: { "x-feed-key": key } });
+    if (r.status === 401 || r.status === 403) throw new Error("key");
+    if (r.status === 404) {
+      banner("Connected — Muse has not published a " + feedKind + " feed yet. The next scheduled run will fill this in.");
+      renderPersonal({ name: "", summary: "", mail: [], canvas: [], reminders: [] }, false);
+      return;
+    }
+    if (!r.ok) throw new Error("http " + r.status);
+    const j = await r.json();
+    banner("");
+    renderPersonal(j.data || {}, false, j.updated_at);
+    if (j.data && Array.isArray(j.data.news) && j.data.news.length) renderFeedNews(j.data.news);
+  } catch (e) {
+    renderPersonal(SAMPLE, true);
+    banner(e.message === "key"
+      ? "That API key was not accepted. Check it, or generate a fresh pair in Setup and update the Worker secrets."
+      : "Could not reach your feed Worker. Check the Worker URL, make sure FEED_KV is bound and the key-hash secrets are set, then refresh.");
+  }
+}
+function renderFeedNews(items) {
+  $("newsList").innerHTML = items.slice(0, 5).map((n, i) =>
+    '<article class="card newsCard" data-url="' + String(n.url || "").replace(/"/g, "&quot;") + '">' +
+    '<div class="thumb" style="background:' + THUMB_COLORS[i % THUMB_COLORS.length] + '">' + escapeHtml(String(n.meta || n.title || "N").charAt(0).toUpperCase()) + "</div>" +
+    '<div><div class="h">' + escapeHtml(n.title || "") + '</div><div class="src">' + escapeHtml(n.meta || "") + "</div></div></article>"
+  ).join("");
+  document.querySelectorAll(".newsCard").forEach(c => c.addEventListener("click", () => { if (c.dataset.url) window.open(c.dataset.url, "_blank", "noopener"); }));
+}
+function syncKeyUI() { $("endpoint").value = feedEndpoint(); $("apiKey").value = feedKey(); $("loginErr").textContent = ""; }
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function newKey(prefix) {
+  const bytes = new Uint8Array(32); crypto.getRandomValues(bytes);
+  const body = btoa(String.fromCharCode.apply(null, bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return prefix + body;
+}
+$("genKeysBtn").addEventListener("click", async () => {
+  if (!window.isSecureContext || !window.crypto || !crypto.subtle) {
+    $("genOut").innerHTML = "<p>Key generation needs HTTPS — browsers block it on file previews and plain http. Host this page first (glasspane / pages.dev), open the https link in Safari, then generate your keys there. Nothing was generated.</p>";
+    return;
+  }
+  const readKey = newKey("nd_read_"), publishKey = newKey("nd_publish_");
+  const readHash = await sha256Hex(readKey), publishHash = await sha256Hex(publishKey);
+  $("genOut").innerHTML =
+    '<p>Shown once — save both now. Read key goes into this page; publish key goes to Muse via its secure card only.</p>' +
+    '<div class="keyOut"><strong style="font-weight:500">Read key (this page):</strong><br>' + readKey + "</div>" +
+    '<div class="keyOut"><strong style="font-weight:500">Publish key (Muse only):</strong><br>' + publishKey + "</div>" +
+    "<p>Add these two hashes as Worker secrets (Settings → Variables and Secrets). The keys themselves are never stored:</p>" +
+    "<pre>READ_KEY_HASH = " + readHash + "\nPUBLISH_KEY_HASH = " + publishHash + "</pre>" +
+    "<p>Replacing an old pair? Overwrite both Worker secrets, or the old keys keep working.</p>" +
+    '<div class="btnRow"><button class="blue" id="useReadKey">Use this read key here</button></div>';
+  $("useReadKey").addEventListener("click", () => {
+    store.set("feedKey", readKey);
+    if (feedEndpoint()) { closeSheet("setupSheet"); loading(true); loadPersonal().then(() => loading(false)); }
+    else { syncKeyUI(); closeSheet("setupSheet"); openSheet("loginSheet"); }
+  });
+});
+
+/* ================= sheets, settings, nav ================= */
+function openSheet(id) { $(id).classList.add("open"); }
+function closeSheet(id) { $(id).classList.remove("open"); }
+document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", () => closeSheet(b.dataset.close)));
+$("gearBtn").addEventListener("click", () => { syncSettingsUI(); openSheet("settingsSheet"); });
+$("saveKeyBtn").addEventListener("click", () => {
+  const endpoint = $("endpoint").value.trim().replace(/\/+$/, "").replace(/\?.*$/, "");
+  const key = $("apiKey").value.trim();
+  if (!/^https:\/\//.test(endpoint)) { $("loginErr").textContent = "Worker URL must be an https URL."; return; }
+  if (!key) { $("loginErr").textContent = "Paste your read API key."; return; }
+  store.set("feedEndpoint", endpoint); store.set("feedKey", key);
+  closeSheet("loginSheet"); loading(true); loadPersonal().then(() => loading(false));
+});
+$("openSetup2").addEventListener("click", () => openSheet("setupSheet"));
+$("forgetKeyBtn").addEventListener("click", () => {
+  store.set("feedKey", ""); syncKeyUI(); closeSheet("loginSheet"); loadPersonal();
+});
+$("previewBtn").addEventListener("click", () => { previewing = true; closeSheet("loginSheet"); renderPersonal(SAMPLE, true); });
+$("openSetup").addEventListener("click", () => openSheet("setupSheet"));
+$("signOutBtn").addEventListener("click", () => {
+  store.set("feedKey", ""); closeSheet("settingsSheet"); loadPersonal();
+});
+
+const SLIDERS = [
+  ["width", "Notch width", 100, 240, 1], ["depth", "Notch depth", 18, 60, 1],
+  ["curve", "Corner curve", 0, 45, 0.5], ["gap", "Gap", 0, 12, 0.5],
+  ["weight", "Line weight", 2, 10, 0.25], ["glow", "Glow", 0, 12, 0.5],
+  ["punch", "Hole-punch size", 16, 48, 1], ["punchY", "Hole-punch Y", 8, 40, 1]
+];
+$("notchSliders").innerHTML = SLIDERS.map(([k, label, min, max, step]) =>
+  '<div class="sliderRow"><span>' + label + '</span><input type="range" id="sl-' + k + '" min="' + min + '" max="' + max + '" step="' + step + '"><output id="out-' + k + '"></output></div>'
+).join("");
+SLIDERS.forEach(([k]) => $("sl-" + k).addEventListener("input", e => {
+  settings[k] = parseFloat(e.target.value);
+  $("out-" + k).textContent = settings[k];
+  buildTrace(); traceTo(0.88); setTimeout(() => traceTo(1), 500);
+}));
+document.querySelectorAll("#modeSeg button").forEach(b => b.addEventListener("click", () => {
+  mode = b.dataset.mode; store.set("mode", mode); syncSettingsUI(); buildTrace(); traceTo(0.88); setTimeout(() => traceTo(1), 500);
+}));
+function syncSettingsUI() {
+  document.querySelectorAll("#modeSeg button").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
+  SLIDERS.forEach(([k]) => { $("sl-" + k).value = settings[k]; $("out-" + k).textContent = settings[k]; });
+  $("canvasExpiry").value = store.get("canvasExpiry", "");
+  $("projectCheck").value = store.get("projectCheck", "");
+  $("interests").value = (store.get("interests", CONFIG.interests) || []).join(", ");
+}
+$("saveSettings").addEventListener("click", () => {
+  store.set("settings", settings);
+  store.set("canvasExpiry", $("canvasExpiry").value);
+  store.set("projectCheck", $("projectCheck").value);
+  store.set("interests", $("interests").value.split(",").map(s => s.trim()).filter(Boolean));
+  closeSheet("settingsSheet"); buildTrace();
+  loading(true);
+  Promise.allSettled([loadNews(), loadPersonal()]).then(() => loading(false));
+});
+
+/* ================= theme (light / dark / auto) ================= */
+let theme = store.get("theme", "auto");
+function applyTheme() {
+  const dark = theme === "dark" || (theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.body.classList.toggle("dark", dark);
+  document.querySelector('meta[name="theme-color"]').setAttribute("content", dark ? "#101210" : "#f2f5e9");
+  document.querySelectorAll("#themeSeg button").forEach(b => b.classList.toggle("on", b.dataset.theme === theme));
+}
+document.querySelectorAll("#themeSeg button").forEach(b => b.addEventListener("click", () => {
+  theme = b.dataset.theme; store.set("theme", theme); applyTheme();
+}));
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+
+/* ================= boot ================= */
+window.addEventListener("resize", buildTrace);
+applyTheme(); buildTrace(); greeting(""); loading(true);
+Promise.allSettled([loadWeather(), loadNews(), loadPersonal()])
+  .then(results => {
+    loading(false);
+    if (results[0].status === "rejected") {
+      $("weatherLine").textContent = "Weather could not load right now.";
+      $("rainB").textContent = "Check your connection and refresh";
+    }
+  });
+</script>
+</body>
+</html>
