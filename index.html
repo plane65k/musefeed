@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#f2f5e9">
 <title>Have a good day</title>
 <!--
-  NOTCH DAY v6.1 — Now-Brief-style dashboard + real Muse morning/evening
+  NOTCH DAY v6.2 — Now-Brief-style dashboard + real Muse morning/evening
   feeds. NO Supabase. Dark mode + Galaxy AI sparkle logo included.
 
   SECURE FEED WITHOUT SUPABASE (free Cloudflare Worker):
@@ -274,6 +274,16 @@
     opacity: 0; pointer-events: none; transition: opacity .45s ease, transform .55s cubic-bezier(.22,1,.36,1); max-width: 88vw; text-align: center; }
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
   .notConnected { text-align: center; color: var(--muted); font-size: 17px; padding: 22px 10px; }
+  #scanOverlay { position: fixed; inset: 0; z-index: 120; background: #000; }
+  #scanOverlay[hidden] { display: none; }
+  #scanVideo { width: 100%; height: 100%; object-fit: cover; }
+  .scanFrame { position: absolute; left: 50%; top: 46%; width: min(72vw, 320px); aspect-ratio: 1;
+    transform: translate(-50%, -50%); border: 3px solid rgba(255,255,255,.9); border-radius: 28px;
+    box-shadow: 0 0 0 200vmax rgba(0,0,0,.45); }
+  .scanNote { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top, 0px) + 26px);
+    text-align: center; color: #fff; font-size: 17px; padding: 0 24px; }
+  #scanClose { position: absolute; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 30px);
+    transform: translateX(-50%); background: rgba(255,255,255,.92); padding: 14px 30px; }
   .refreshWrap { text-align: center; padding: 10px 0 6px; }
   #refreshBtn { padding: 16px 34px; font-size: 17px; border-radius: 999px; }
   #refreshBtn:disabled { opacity: .55; }
@@ -331,6 +341,12 @@
   </div>
 </main>
 <div id="toast" role="status"></div>
+<div id="scanOverlay" hidden>
+  <video id="scanVideo" playsinline muted></video>
+  <div class="scanFrame"></div>
+  <div class="scanNote" id="scanNote">Point at the QR code on your laptop</div>
+  <button class="ghost" id="scanClose">Cancel</button>
+</div>
 
 <button id="gearBtn" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></button>
 
@@ -345,7 +361,10 @@
     <input type="password" id="apiKey" placeholder="nd_read_…" autocomplete="off">
     <div class="err" id="loginErr"></div>
     <div class="btnRow">
-      <button class="blue" id="saveKeyBtn">Save &amp; load my feed</button>
+      <button class="blue" id="scanBtn">Scan QR code from my laptop</button>
+    </div>
+    <div class="btnRow">
+      <button class="ghost" id="saveKeyBtn">Save &amp; load my feed</button>
     </div>
     <div class="btnRow">
       <button class="ghost" id="openSetup2">First time? Setup &amp; generate keys</button>
@@ -390,6 +409,8 @@
       <button class="ghost" id="openSetup">Setup &amp; security</button>
     </div>
     <div class="btnRow"><button class="blue" id="qrBtn">Sign in my phone (QR code)</button></div>
+    <div class="btnRow"><button class="ghost" id="scanBtn2">Scan QR code from my laptop</button></div>
+    <div class="btnRow"><button class="ghost" id="geoBtn">Update my location</button></div>
     <div id="qrBox"><div id="qrCanvas"></div>
       <div class="qrNote">Scan with your phone camera. It signs in once and remembers it.<br>
       This code contains your read key — show it privately, never screenshot or share it. It hides itself in 60 seconds.</div>
@@ -1716,8 +1737,9 @@ const store = {
   },
   set(k, v) {
     try { localStorage.setItem("notchday." + k, JSON.stringify(v)); } catch (e) {}
-    if (k === "feedEndpoint" || k === "feedKey") {
-      document.cookie = "notchday_" + k + "=" + encodeURIComponent(JSON.stringify(v)) +
+    const encoded = encodeURIComponent(JSON.stringify(v));
+    if (encoded.length < 1400) {
+      document.cookie = "notchday_" + k + "=" + encoded +
         "; Max-Age=34560000; Path=/; SameSite=Lax; Secure";
     }
   },
@@ -1850,13 +1872,38 @@ function wxIcon(code, isDay) {
   else inner = cloud + rain;
   return '<svg viewBox="0 0 34 38" aria-hidden="true">' + inner + "</svg>";
 }
-async function loadWeather() {
-  let lat = CONFIG.fallbackPlace.lat, lon = CONFIG.fallbackPlace.lon, place = CONFIG.fallbackPlace.name;
+async function resolveLocation() {
+  const cached = store.get("geo", null);
+  const ask = () => new Promise((res, rej) =>
+    navigator.geolocation ? navigator.geolocation.getCurrentPosition(res, rej, { timeout: 6000, maximumAge: 3600000 })
+                          : rej(new Error("no geo")));
+  if (cached && cached.lat != null) {
+    // Already remembered: never prompt again. Refresh silently only if
+    // permission is already granted (that shows no prompt).
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: "geolocation" }).then(st => {
+        if (st.state === "granted") ask().then(pos =>
+          store.set("geo", { lat: pos.coords.latitude, lon: pos.coords.longitude, at: Date.now() })).catch(() => {});
+      }).catch(() => {});
+    }
+    return { lat: cached.lat, lon: cached.lon, place: "near you" };
+  }
+  if (store.get("geoAsked", false)) {
+    return { lat: CONFIG.fallbackPlace.lat, lon: CONFIG.fallbackPlace.lon, place: CONFIG.fallbackPlace.name };
+  }
+  store.set("geoAsked", true); // ask exactly once, whatever the answer
   try {
-    const pos = await new Promise((res, rej) =>
-      navigator.geolocation ? navigator.geolocation.getCurrentPosition(res, rej, { timeout: 3500 }) : rej(new Error("no geo")));
-    lat = pos.coords.latitude; lon = pos.coords.longitude; place = "near you";
-  } catch (e) { /* fall back to configured place */ }
+    const pos = await ask();
+    const geo = { lat: pos.coords.latitude, lon: pos.coords.longitude, at: Date.now() };
+    store.set("geo", geo);
+    return { lat: geo.lat, lon: geo.lon, place: "near you" };
+  } catch (e) {
+    return { lat: CONFIG.fallbackPlace.lat, lon: CONFIG.fallbackPlace.lon, place: CONFIG.fallbackPlace.name };
+  }
+}
+async function loadWeather() {
+  const loc = await resolveLocation();
+  let lat = loc.lat, lon = loc.lon, place = loc.place;
   const url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon +
     "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_direction_10m,pressure_msl" +
     "&hourly=temperature_2m,weather_code,is_day,precipitation_probability,precipitation,relative_humidity_2m,wind_speed_10m,uv_index,visibility" +
@@ -2099,7 +2146,7 @@ function wireMail() {
 
 /* ================= Muse feed client (read-only API key) ================= */
 let lastUpdatedAt = null;
-let feedKind = new Date().getHours() < 15 ? "morning" : "evening";
+let feedKind = (new Date().getHours() >= 5 && new Date().getHours() < 17) ? "morning" : "evening";
 function feedEndpoint() { return (store.get("feedEndpoint", "") || CONFIG.feedEndpoint || "").trim().replace(/\?.*$/, "").replace(/\/+$/, ""); }
 function feedKey() { return store.get("feedKey", "") || ""; }
 function banner(html) { $("lockBanner").innerHTML = html ? '<div class="banner">' + html + "</div>" : ""; }
@@ -2319,6 +2366,81 @@ $("qrBtn").addEventListener("click", () => {
   });
   clearTimeout(qrTimer);
   qrTimer = setTimeout(() => { box.style.display = "none"; holder.innerHTML = ""; }, 120000);
+});
+
+/* ================= scan QR from laptop (in-page) ================= */
+let scanStream = null, scanRaf = null;
+function stopScan() {
+  if (scanRaf) cancelAnimationFrame(scanRaf);
+  scanRaf = null;
+  if (scanStream) scanStream.getTracks().forEach(t => t.stop());
+  scanStream = null;
+  $("scanOverlay").hidden = true;
+}
+function acceptScanned(text) {
+  const m = String(text || "").match(/#connect=([A-Za-z0-9_-]+)/);
+  if (!m) return false;
+  try {
+    const payload = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, "+").replace(/_/g, "/")))));
+    if (!/^https:\/\//.test(payload.e || "") || !payload.k) return false;
+    store.set("feedEndpoint", payload.e.replace(/\/+$/, ""));
+    store.set("feedKey", payload.k);
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    stopScan();
+    closeSheet("loginSheet"); closeSheet("settingsSheet");
+    toast("Signed in — this phone will stay signed in.");
+    loading(true);
+    Promise.allSettled([loadNews(), loadPersonal()]).then(() => loading(false));
+    return true;
+  } catch (e) { return false; }
+}
+async function startScan() {
+  const overlay = $("scanOverlay"), note = $("scanNote"), video = $("scanVideo");
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast("Camera scanning is not available here — use your Camera app on the QR code instead.");
+    return;
+  }
+  overlay.hidden = false;
+  note.textContent = "Point at the QR code on your laptop";
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+  } catch (e) {
+    stopScan();
+    toast("Camera permission denied — use your Camera app on the QR code instead.");
+    return;
+  }
+  video.srcObject = scanStream;
+  await video.play().catch(() => {});
+  let detector = null;
+  if ("BarcodeDetector" in window) {
+    try { detector = new BarcodeDetector({ formats: ["qr_code"] }); } catch (e) { detector = null; }
+  }
+  if (!detector) {
+    note.textContent = "This browser cannot scan in-page. Close this and use your Camera app on the QR code — it signs you in the same way.";
+    return;
+  }
+  const tick = async () => {
+    if (!scanStream) return;
+    try {
+      const codes = await detector.detect(video);
+      for (const code of codes) if (acceptScanned(code.rawValue)) return;
+    } catch (e) {}
+    scanRaf = requestAnimationFrame(tick);
+  };
+  tick();
+}
+$("scanBtn").addEventListener("click", startScan);
+$("scanBtn2").addEventListener("click", startScan);
+$("scanClose").addEventListener("click", stopScan);
+$("geoBtn").addEventListener("click", () => {
+  if (!navigator.geolocation) { toast("Location is not available on this device."); return; }
+  navigator.geolocation.getCurrentPosition(pos => {
+    store.set("geo", { lat: pos.coords.latitude, lon: pos.coords.longitude, at: Date.now() });
+    store.set("geoAsked", true);
+    toast("Location remembered — weather will use it without asking again.");
+    loadWeather().catch(() => {});
+  }, () => toast("Location permission denied — weather keeps the fallback place."),
+  { timeout: 8000 });
 });
 
 /* ================= background customization ================= */
